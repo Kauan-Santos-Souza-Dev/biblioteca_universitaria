@@ -2,6 +2,6 @@ __pycache__
 venv/
 .env
 db.sqlite3
-.pytest__cache/
+.pytest_cache/
 .vscode/
 .idea/
