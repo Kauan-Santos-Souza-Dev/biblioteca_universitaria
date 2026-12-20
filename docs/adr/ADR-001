@@ -1,0 +1,65 @@
+# ADR-001: Escolha do framework web do back-end
+
+**Status:** Aceito
+
+**Data:** 19/12/2026
+
+**Escopo:** esta decisão cobre apenas o framework web e a camada de API. O banco de dados será tratado no ADR-002.
+
+## 1. Contexto
+
+O projeto é um sistema de gestão de biblioteca universitária (acervo, empréstimos, devoluções, multas e fila de reservas), com API REST para consulta do acervo e dos próprios empréstimos pelos leitores. Precisamos de um Framework Web
+
+## 2. Decisão
+
+Adotar **Django como framework do back-end** e **Django REST Framework (DRF) para a API REST**.
+
+A versão do Django será a série de suporte de longo prazo (LTS) vigente no momento da instalação, com a versão exata fixada no arquivo de dependências.
+
+## 3. Alternativas consideradas
+
+| Alternativa                                             | O que faz melhor                                                                                                           | Por que perdeu                                                                                                                                                                                                                                           |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **FastAPI** (com SQLAlchemy e Alembic)                  | Validação por tipagem, documentação automática da API e bom desempenho em I/O assíncrono. Combinação madura e muito usada. | Vence nos critérios que pesam menos aqui (desempenho assíncrono). Perde nos que pesam mais: autenticação, permissões e administração teriam de ser escolhidas e integradas por mim, o que aumenta o número de peças a aprender para quem está começando. |
+| **Flask**                                               | Liberdade total e núcleo simples de entender.                                                                              | Mesma razão: ORM, migrations, autenticação e permissões viriam de bibliotecas separadas, com decisões de arquitetura que consumiriam as sessões de estudo.                                                                                               |
+| **Litestar**                                            | Recursos modernos para APIs ASGI, tipagem e injeção de dependências.                                                       | Ecossistema e material de estudo menores, e também exige compor persistência, migrations e administração.                                                                                                                                                |
+| **Django com django-ninja** (ou views manuais, sem DRF) | Aproveita todo o Django, com API enxuta, tipada e documentada.                                                             | Para quem está aprendendo, o DRF tem ecossistema e material de estudo bem maiores (serializers, viewsets, permissões, filtros, paginação), o que reduz o tempo perdido em dúvidas.                                                                       |
+
+## 4. Justificativa
+
+O Django segue a filosofia _batteries included_ e atende de forma integrada aos critérios do contexto:
+
+- **ORM e migrations** para a evolução do esquema.
+- **Sistema de autenticação, grupos e permissões** para os três perfis (RNF03).
+- **Suporte a transações no ORM** (`transaction.atomic`, `select_for_update`), que serão usados nas regras de concorrência (RNF02).
+- **Django Admin** como interface inicial de gerenciamento do acervo.
+- **Ecossistema maduro** e documentação abrangente.
+
+O DRF complementa com serialização, validação, permissões por view e ferramentas de paginação e filtros.
+
+O fator decisivo é a **redução de peças para quem está aprendendo sozinho**: um framework com as decisões básicas já tomadas deixa o tempo de estudo para as regras de negócio e para o banco, que são o foco do projeto. O desempenho assíncrono, ponto forte do FastAPI, não é requisito aqui. Além disso desejo reaproveitar o conhecimento desse framework para minha futura empresa Fidela Web que faz criação de sites, o fato o Django ser robusto ajuda muito.
+
+## 5. Consequências
+
+### Positivas
+
+- **Produtividade:** autenticação, permissões, ORM, migrations e admin disponíveis desde o início.
+- **Organização:** as convenções do Django orientam a estrutura do projeto e facilitam a manutenção.
+- **API estruturada:** o DRF oferece serialização, validação e permissões por endpoint.
+- **Apoio para concorrência:** transações e travas de linha acessíveis pelo próprio ORM.
+- **Ecossistema:** material de estudo e bibliotecas abundantes.
+
+### Negativas
+
+- **Curva de aprendizado:** Django e DRF têm muitas abstrações (models, managers, serializers, viewsets, routers). Haverá sessões gastas só entendendo as convenções.
+- **O Django Admin pode contornar as regras de negócio.** Se um registro de empréstimo for criado ou alterado pelo Admin, as regras do limite de 3 livros e do bloqueio (RF05, RF12) podem ser ignoradas, a menos que fiquem em uma camada de serviços ou no model e o Admin passe por ela. Isso influencia a arquitetura (previsto na camada de serviços do roadmap).
+- **O ORM não dispensa SQL:** será necessário entender JOINs, índices, transações e consultas geradas (problema N+1) para não esconder gargalos atrás da abstração.
+- **Acoplamento ao Django e ao DRF:** a lógica que ficar em models, serializers e views seria trabalhosa de migrar. Manter as regras de negócio em uma camada própria reduz esse custo.
+- **Duas camadas de validação:** serializers (DRF) e models (Django) podem duplicar regras se não houver uma convenção clara de onde cada validação mora.
+
+## 6. Quando reavaliar
+
+Esta decisão deve ser reaberta se:
+
+- o projeto passar a exigir alta concorrência de I/O ou um volume de requisições em que o modelo síncrono do Django seja o gargalo medido; ou
+- a API crescer a ponto de a manutenção de serializers e viewsets custar mais do que a alternativa (por exemplo, migrar a camada de API para django-ninja).

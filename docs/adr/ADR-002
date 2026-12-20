@@ -1,0 +1,83 @@
+# ADR-002: Escolha do sistema gerenciador de banco de dados (SGBD)
+
+**Status:** Proposto
+
+**Data:** 20/12/2026
+
+**Escopo:** esta decisão cobre apenas o SGBD e como ele garante a consistência sob concorrência. O framework web foi tratado no ADR-001.
+
+## 1. Contexto
+
+O sistema de gestão de biblioteca universitária precisa de um banco relacional para usuários, livros, exemplares, empréstimos, reservas e multas.
+
+Os requisitos e restrições que mais pesam nesta decisão:
+
+- **Consistência sob concorrência (RNF02):** duas pessoas disputando o último exemplar não podem gerar dois empréstimos para o mesmo exemplar.
+- **Limite de empréstimos (RF05):** no máximo 3 livros por leitor ao mesmo tempo. Dois empréstimos simultâneos para o mesmo leitor não podem furar o limite.
+- **Fila de reservas (RF15, RF16, RF18):** ordem de chegada (FIFO), com passagem de vez, sem reserva duplicada do mesmo livro pelo mesmo leitor.
+- **Bloqueios (RF12):** leitor com atraso ou multa pendente não pode emprestar nem reservar.
+- **Framework já decidido (ADR-001):** Django. O que o ORM do Django suporta em cada banco faz parte da decisão.
+- **Pessoa desenvolvedora única, 1 hora por dia:** o número de peças novas a aprender importa.
+- **Objetivo de aprendizado:** aprofundar MySQL (transações, JOINs, concorrência) na prática.
+- **Familiaridade**: O desenvolvedor já tem familiaridade com MySQL
+- **Premissa:** biblioteca universitária, com volume baixo a moderado e sem requisito de desempenho ou escala. O desempenho não é critério de decisão.
+
+## 2. Decisão
+
+Adotar **MySQL 8.4 LTS com o motor InnoDB**.
+
+- **Versão:** a série 8.4 LTS, fixada na imagem do Docker. O MySQL 8.0 chegou ao fim da vida em abril de 2026 e não deve ser usado em projeto novo. A compatibilidade da 8.4 com a versão do Django adotada deve ser conferida na instalação.
+- **Isolamento:** manter o padrão do InnoDB (REPEATABLE READ).
+- **Estratégia de concorrência**, em três camadas:
+    1. **Transações explícitas** (`transaction.atomic`) em toda operação de empréstimo, devolução e reserva.
+    2. **Travas de linha** (`select_for_update`) nas operações críticas: no exemplar, para empréstimo e devolução; no leitor, para o limite de 3 livros; e na fila, para passar a vez.
+    3. **Restrições no esquema** (chaves únicas, `CHECK`, FKs) como rede de segurança, caso alguma trava seja esquecida.
+
+## 3. Alternativas consideradas
+
+| Alternativa    | O que faz melhor                                                                                                                                                                                                                                                                | Por que perdeu                                                                                                                                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PostgreSQL** | Índices únicos parciais (regra "um empréstimo ativo por exemplar" declarada direto), advisory locks, Serializable Snapshot Isolation e migrations transacionais (DDL transacional). O Django suporta constraints condicionais nele. É tecnicamente superior para este problema. | no MySQL as mesmas garantias são alcançáveis com travas de linha e colunas geradas. Escolher o PostgreSQL trocaria o foco de aprendizado, que é MySQL, e acrescentaria uma complexidade para quem está começando. |
+| **SQLite**     | Zero configuração, e é o padrão do Django.                                                                                                                                                                                                                                      | Trava o banco inteiro na escrita e não tem trava de linha: o `select_for_update` não tem efeito nele. Não permite reproduzir nem testar a disputa pelo último exemplar (RNF02).                                   |
+| **MariaDB**    | Muito próximo do MySQL, com suporte a `SKIP LOCKED` e `CHECK`.                                                                                                                                                                                                                  | Funcionalmente equivalente aqui, mas o objetivo é aprender MySQL, e as diferenças de comportamento entre os dois seriam mais uma peça sem ganho para o projeto.                                                   |
+
+## 4. Justificativa
+
+O MySQL com InnoDB oferece transações ACID, MVCC, travas de linha e de intervalo, `FOR UPDATE` e `SKIP LOCKED`, além de `CHECK` e FKs. Isso é suficiente para as garantias abaixo:
+
+|Garantia (requisito)|Como o MySQL (InnoDB) entrega|Como o PostgreSQL entrega|
+|---|---|---|
+|Um exemplar não vai para dois leitores (RNF02)|`SELECT ... FOR UPDATE` na linha do exemplar dentro de uma transação. Rede de segurança: coluna gerada (exemplar se o empréstimo está ativo, `NULL` se devolvido) com índice único. O índice único aceita vários `NULL`, então o histórico de devoluções não conflita.|`FOR UPDATE`, mais índice único parcial (`WHERE devolvido_em IS NULL`).|
+|Limite de 3 livros por leitor (RF05)|Travar a linha do leitor, contar os empréstimos ativos e só então inserir.|O mesmo, ou `SERIALIZABLE`/advisory lock.|
+|Fila FIFO e passagem de vez (RF15, RF16)|Ordenar por chegada e usar `FOR UPDATE SKIP LOCKED` para que duas devoluções simultâneas não escolham a mesma pessoa.|`FOR UPDATE SKIP LOCKED`, idêntico.|
+|Sem reserva duplicada ativa (RF18)|Mesma técnica da coluna gerada com índice único.|Índice único parcial.|
+|Integridade geral|FKs e `CHECK` (enforçado desde a 8.0.16, portanto na 8.4).|Equivalente.|
+
+Em resumo: o PostgreSQL é mais elegante, mas o MySQL entrega as mesmas garantias com mais código e mais disciplina. Dado o objetivo de aprendizado e o perfil do projeto, essa troca é aceitável, desde que as garantias sejam **provadas por testes de concorrência**.
+
+## 5. Consequências
+
+### Positivas
+
+- Menos peças novas: o foco fica em transações, travas e JOINs, que são o objetivo de aprendizado.
+- Instalação simples (Docker) e ecossistema amplo de material de estudo.
+- Todas as garantias necessárias são alcançáveis com recursos nativos do InnoDB.
+
+### Negativas
+
+1. **A regra "um empréstimo/reserva ativa" é emulada.** Ela depende de coluna gerada e índice único, não de um índice parcial declarativo. É mais frágil e precisa ser documentada.
+2. **O ORM do Django não ajuda nessa emulação.** O Django ignora constraints condicionais (`UniqueConstraint` com `condition`) em bancos sem índices parciais, como o MySQL. As constraints emuladas terão de ser criadas à mão em migrations (por exemplo, com `RunSQL`, ou com campo gerado, se o Django adotado suportar), e isso precisa ser confirmado na documentação.
+3. **O DDL não é transacional no MySQL.** Se uma migration falhar no meio, parte das alterações pode ficar aplicada e exigir correção manual. O PostgreSQL desfaz tudo.
+4. **A correção depende de disciplina.** Qualquer caminho de código que altere empréstimos sem usar a transação e a trava, como o Django Admin (ver ADR-001), pode quebrar as regras. A rede de segurança no esquema reduz o risco, mas não o elimina.
+5. **É necessário testar a concorrência.** Sem testes que simulem duas operações simultâneas, o RNF02 não está provado.
+6. **Compatibilidade de versões.** A combinação MySQL 8.4 com a versão do Django adotada precisa ser conferida na instalação.
+
+Observação: a trava na linha do leitor para o limite de 3 livros (RF05) seria necessária também no PostgreSQL, a menos que se usasse `SERIALIZABLE`. Ela vem do problema, não do MySQL.
+
+## 6. Quando reavaliar
+
+Reabrir esta decisão se:
+
+- os testes de concorrência do RNF02 não ficarem estáveis, ou se as garantias emuladas quebrarem em migrations mais de uma vez;
+- o projeto passar a exigir escala ou desempenho que o MySQL não atenda;
+- uma restrição de hospedagem ou de equipe favorecer o PostgreSQL.
