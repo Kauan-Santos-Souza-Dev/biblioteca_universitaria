@@ -13,14 +13,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = config('SECRET_KEY')
 
-# SECURITY WARNING: don't run with debug turned on in production!
+# os erros mostram detalhes internos do código. Em produção, sempre False.
 DEBUG = True
 
+# domínios pelos quais o site aceita ser acessado
 ALLOWED_HOSTS = []
 
 
-# Application definition
-
+# o "mapa do shopping". O Django só procura models e migrations nos apps listados aqui.
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -30,6 +30,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 ]
 
+# camadas por onde toda requisição passa na ida e na volta, como sessão, autenticação e proteção CSRF. A ordem importa.
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -39,7 +40,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
-
+# arquivo onde o Django começa a procurar as rotas.
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
@@ -68,7 +69,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DB_USER = config('DB_USER')
 if DB_USER.lower() == 'root':
     raise ImproperlyConfigured("DB_USER deve ser o usuário da aplicação, nunca 'root'.")
-
+# conexão com o Banco de Dados.
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -104,9 +105,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/5.2/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
-
-TIME_ZONE = 'UTC'
+LANGUAGE_CODE = 'pt-br'
+# com USE_TZ = True, o Django guarda data e hora em UTC e usa o TIME_ZONE como fuso local padrão
+TIME_ZONE = 'America/Sao_Paulo'
 
 USE_I18N = True
 
